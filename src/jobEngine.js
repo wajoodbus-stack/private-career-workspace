@@ -2,6 +2,12 @@
 // Zero hardcoded PII: all candidate identity, employer, and location references are derived dynamically at runtime
 // from the decrypted vault resume object.
 import { sanitizeUrl } from './vaultCrypto.js';
+import {
+  isCurrentRole,
+  normalizeBulletEditorial,
+  diversifyRoleOpeners,
+  auditResumeEditorial,
+} from './editorialEngine.js';
 
 export const BANNED_AI_WORDS = [
   'delve',
@@ -410,6 +416,12 @@ export function buildTailoredPacket(job, resume) {
         reasons.push(`Kept faithful to your verified ${role.company || meta.primaryEmployer} record with clean, recruiter-friendly phrasing.`);
       }
 
+      const norm = normalizeBulletEditorial(tailoredText, role.dates);
+      tailoredText = norm.text;
+      if (norm.changes.length) {
+        reasons.push(norm.changes.join(' '));
+      }
+
       return {
         factId: fact.id,
         original: fact.text,
@@ -429,7 +441,7 @@ export function buildTailoredPacket(job, resume) {
       location: role.location,
       role: role.role,
       dates: role.dates,
-      bullets: scoredFacts,
+      bullets: diversifyRoleOpeners(scoredFacts, role.dates),
     };
   });
 
@@ -512,7 +524,7 @@ export function buildTailoredPacket(job, resume) {
   const atsCoveragePct = scored.jdSkills?.length ? Math.round((coveredKeywords.length / scored.jdSkills.length) * 100) : 88;
   const toneAudit = auditHumanTone([tailoredSummary, warmDoorNote, ...screeningAnswers.map((q) => q.answer)], activeBullets);
 
-  return {
+  const packet = {
     jobId: scored.id,
     company: scored.company,
     title: scored.title,
@@ -533,6 +545,10 @@ export function buildTailoredPacket(job, resume) {
     coveredKeywords,
     missingKeywords: scored.missingSkills || [],
     toneAudit,
+  };
+  return {
+    ...packet,
+    editorialAudit: auditResumeEditorial(packet, resume),
   };
 }
 
@@ -606,7 +622,13 @@ export async function refinePacketWithGemini(packet, job, resume, apiKey, model 
 
   const meta = getProfileMeta(resume);
   const allFacts = (resume.experience || []).flatMap((r) =>
-    (r.facts || []).map((f) => ({ id: f.id, role: r.role, dates: r.dates, text: f.text }))
+    (r.facts || []).map((f) => ({
+      id: f.id,
+      role: r.role,
+      dates: r.dates,
+      requiredTense: isCurrentRole(r.dates) ? 'present' : 'past',
+      text: f.text,
+    }))
   );
 
   const prompt = `You are a detail-oriented career writer tailoring ${meta.fullName}'s resume for ${job.title} at ${job.company}.
@@ -617,18 +639,19 @@ Extra verified context: ${resume.unlistedNotes || 'None'}
 Certifications: ${(resume.certifications || []).join(', ')}
 Technical tools: ${(resume.technicalProficiencies || []).join(', ')}
 2. ZERO AI BUZZWORDS: NEVER use em-dashes (—), NEVER use semicolons in bullets, and NEVER use any of these words: ${BANNED_AI_WORDS.join(', ')}.
-3. Write in calm, direct, natural human English.
+3. STRICT VERB TENSE BY ROLE DATES: Every bullet with requiredTense="past" MUST start with a strong PAST-TENSE verb (Led, Managed, Designed, Developed, Served, Facilitated, Built). Only roles with requiredTense="present" may use present tense. Vary opening verbs naturally.
+4. RESUME VOICE: Never use first-person pronouns ("I", "my", "me") inside tailoredSummary or resume bullets. Keep calm, direct, natural human English.
 
 Job Description:
 ${job.description}
 
 Return ONLY valid JSON:
 {
-  "tailoredSummary": "3-sentence human summary",
+  "tailoredSummary": "2-3 sentence human summary with zero first-person pronouns",
   "warmDoorNote": "Natural 4-sentence LinkedIn/email note from ${meta.fullName}",
   "whyHereAnswer": "Natural 3-sentence answer to Why do you want to work here?",
   "bulletUpdates": [
-    {"factId": "FACT-01", "tailored": "Reworded truthful bullet", "reason": "1 short plain-English sentence explaining why this phrasing fits the job"}
+    {"factId": "FACT-01", "tailored": "Reworded truthful bullet in exact requiredTense", "reason": "1 short plain-English sentence explaining why this phrasing fits the job"}
   ]
 }`;
 
@@ -651,18 +674,22 @@ Return ONLY valid JSON:
   const parsed = JSON.parse(data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
 
   const updateMap = new Map((parsed.bulletUpdates || []).map((u) => [u.factId, u]));
-  const nextRoles = packet.tailoredRoles.map((r) => ({
-    ...r,
-    bullets: r.bullets.map((b) => {
+  const nextRoles = packet.tailoredRoles.map((r) => {
+    const updatedBullets = r.bullets.map((b) => {
       const upd = updateMap.get(b.factId);
-      if (!upd?.tailored) return b;
+      const rawTailored = upd?.tailored ? upd.tailored : b.tailored;
+      const norm = normalizeBulletEditorial(rawTailored, r.dates);
       return {
         ...b,
-        tailored: scrubAiGiveaways(upd.tailored, true),
-        reason: scrubAiGiveaways(upd.reason || b.reason, false),
+        tailored: norm.text,
+        reason: upd?.reason ? scrubAiGiveaways(upd.reason, false) : b.reason,
       };
-    }),
-  }));
+    });
+    return {
+      ...r,
+      bullets: diversifyRoleOpeners(updatedBullets, r.dates),
+    };
+  });
 
   const nextSummary = parsed.tailoredSummary ? scrubAiGiveaways(parsed.tailoredSummary, false) : packet.tailoredSummary;
   const nextNote = parsed.warmDoorNote ? scrubAiGiveaways(parsed.warmDoorNote, false) : packet.warmDoorNote;
@@ -671,13 +698,17 @@ Return ONLY valid JSON:
   );
   const activeBullets = nextRoles.flatMap((r) => r.bullets.map((b) => (b.useTailored ? b.tailored : b.original)));
   const toneAudit = auditHumanTone([nextSummary, nextNote, ...nextAnswers.map((a) => a.answer)], activeBullets);
-
-  return {
+  const nextPacket = {
     ...packet,
     tailoredSummary: nextSummary,
     tailoredRoles: nextRoles,
     warmDoorNote: nextNote,
     screeningAnswers: nextAnswers,
     toneAudit,
+  };
+
+  return {
+    ...nextPacket,
+    editorialAudit: auditResumeEditorial(nextPacket, resume),
   };
 }

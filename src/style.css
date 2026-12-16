@@ -442,6 +442,54 @@ td { padding: 12px 14px; border-bottom: 1px solid #f7e6ec; vertical-align: top; 
   color: var(--ink-2);
 }
 
+.grade-badge {
+  min-width: 78px;
+  min-height: 78px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--green-border);
+  background: var(--green-bg);
+  color: var(--green-text);
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+.grade-badge.grade-amber { border-color: var(--amber-border); background: var(--amber-bg); color: var(--amber-text); }
+.grade-badge.grade-red { border-color: var(--red-border); background: var(--red-bg); color: var(--red-text); }
+.grade-letter { font-size: 1.7rem; font-weight: 800; line-height: 1.05; }
+.grade-score { font-size: 0.72rem; font-weight: 700; margin-top: 2px; }
+.pillar-card {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+}
+.pillar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #f2dce4;
+  overflow: hidden;
+  margin-top: 7px;
+}
+.pillar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green-text);
+  transition: width 220ms ease;
+}
+.pillar-fill.warn { background: var(--amber-text); }
+.pillar-fill.bad { background: var(--red-text); }
+.editorial-finding {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  line-height: 1.48;
+}
+
 /* Tablet & Mobile Responsive */
 @media (max-width: 900px) {
   .grid-2, .grid-3, .diff-row, .step4-layout { grid-template-columns: 1fr; }

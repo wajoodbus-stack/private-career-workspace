@@ -39,6 +39,11 @@ import {
   buildPlainAtsText,
   triggerBlobDownload,
 } from './exporters.js';
+import {
+  auditResumeEditorial,
+  autoFixEditorialIssues,
+  runGeminiEditorialPolish,
+} from './editorialEngine.js';
 
 const LS_ENC_KEY = 'private_career_vault_enc_v1';
 const SS_GEMINI_KEY = 'private_career_gemini_key_session_v1';
@@ -64,7 +69,8 @@ function recomputeAudit(packet, resume) {
     [packet.tailoredSummary, packet.warmDoorNote, ...(packet.screeningAnswers || []).map((q) => q.answer)],
     activeBullets
   );
-  return { ...packet, atsCoveragePct, coveredKeywords, toneAudit };
+  const next = { ...packet, atsCoveragePct, coveredKeywords, toneAudit };
+  return { ...next, editorialAudit: auditResumeEditorial(next, resume) };
 }
 
 function createInitialState(vaultPayload) {
@@ -235,6 +241,7 @@ export default function App() {
   const [fetchingLive, setFetchingLive] = useState(false);
   const [liveStatus, setLiveStatus] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [editorialBusy, setEditorialBusy] = useState(false);
   const [trackerFilter, setTrackerFilter] = useState('All');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [testMsg, setTestMsg] = useState('');
@@ -691,6 +698,38 @@ export default function App() {
       notify(`Gemini error: ${err.message}`);
     } finally {
       setAiBusy(false);
+    }
+  };
+
+  const handleAutoFixEditorial = () => {
+    if (!activeJob || !activePacket) return;
+    const fixed = recomputeAudit(autoFixEditorialIssues(activePacket, state.resume), state.resume);
+    setState((prev) => ({ ...prev, packets: { ...prev.packets, [activeJob.id]: fixed } }));
+    notify(
+      `Editorial Auto-Fix complete — Grade: ${fixed.editorialAudit.grade} (${fixed.editorialAudit.score}/100).`
+    );
+  };
+
+  const handleGeminiEditorialPolish = async () => {
+    if (!activeJob || !activePacket) return;
+    if (!effectiveGeminiKey) {
+      handleAutoFixEditorial();
+      return;
+    }
+    setEditorialBusy(true);
+    try {
+      const polished = recomputeAudit(
+        await runGeminiEditorialPolish(activePacket, activeJob, state.resume, effectiveGeminiKey, geminiModel),
+        state.resume
+      );
+      setState((prev) => ({ ...prev, packets: { ...prev.packets, [activeJob.id]: polished } }));
+      notify(
+        `Deep AI Editorial Polish finished — Grade: ${polished.editorialAudit.grade} (${polished.editorialAudit.score}/100).`
+      );
+    } catch (err) {
+      notify(`Editorial polish error: ${err.message}`);
+    } finally {
+      setEditorialBusy(false);
     }
   };
 
@@ -1259,6 +1298,132 @@ export default function App() {
                 <span className="badge badge-rose">ATS Keyword Coverage: {activePacket.atsCoveragePct}%</span>
               </div>
 
+              {activePacket.editorialAudit && (
+                <div
+                  style={{
+                    padding: 16,
+                    borderRadius: 14,
+                    background: '#fff',
+                    border: '1px solid var(--border-strong)',
+                  }}
+                  className="stack"
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, flex: '1 1 260px', minWidth: 0 }}>
+                      <div
+                        className={`grade-badge ${
+                          activePacket.editorialAudit.score >= 90 && activePacket.editorialAudit.tenseErrors === 0
+                            ? ''
+                            : activePacket.editorialAudit.score >= 78
+                              ? 'grade-amber'
+                              : 'grade-red'
+                        }`}
+                        aria-label={`Resume Editorial Quality Grade ${activePacket.editorialAudit.grade}, ${activePacket.editorialAudit.score} out of 100`}
+                      >
+                        <div className="grade-letter">{activePacket.editorialAudit.grade}</div>
+                        <div className="grade-score">{activePacket.editorialAudit.score} / 100</div>
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <strong style={{ fontSize: '1rem' }}>Deep Editorial Quality Check</strong>
+                          <span className={`badge ${activePacket.editorialAudit.tenseErrors === 0 ? 'badge-green' : 'badge-red'}`}>
+                            {activePacket.editorialAudit.tenseErrors === 0
+                              ? '✓ Verb Tense Verified'
+                              : `${activePacket.editorialAudit.tenseErrors} Verb Tense Issue(s)`}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: '0.83rem', color: 'var(--ink-2)', marginTop: 4, lineHeight: 1.48 }}>
+                          {activePacket.editorialAudit.verdict}
+                        </p>
+                        {activePacket.lastEditorialNote && (
+                          <p style={{ fontSize: '0.78rem', color: 'var(--accent)', fontWeight: 600, marginTop: 4 }}>
+                            Editor note: {activePacket.lastEditorialNote}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={handleAutoFixEditorial}
+                      >
+                        Auto-Fix Tense &amp; Style
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={editorialBusy || aiBusy}
+                        onClick={handleGeminiEditorialPolish}
+                      >
+                        {editorialBusy ? 'Running Deep Edit...' : 'Run Deep AI Editorial Polish'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid-3">
+                    {activePacket.editorialAudit.pillars.map((pl) => {
+                      const pct = Math.round((pl.score / pl.max) * 100);
+                      const cls = pct >= 85 ? '' : pct >= 65 ? 'warn' : 'bad';
+                      return (
+                        <div key={pl.id} className="pillar-card">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--ink)' }}>{pl.label}</span>
+                            <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--ink-2)' }}>
+                              {pl.score}/{pl.max}
+                            </span>
+                          </div>
+                          <div className="pillar-track">
+                            <div className={`pillar-fill ${cls}`} style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {activePacket.editorialAudit.issues.length === 0 ? (
+                    <div
+                      style={{
+                        padding: '10px 13px',
+                        borderRadius: 10,
+                        background: 'var(--green-bg)',
+                        border: '1px solid var(--green-border)',
+                        color: 'var(--green-text)',
+                        fontSize: '0.82rem',
+                        fontWeight: 600,
+                      }}
+                    >
+                      ✓ All 6 editorial pillars passed — past/present verb tense matches every role's dates, zero AI buzzwords, strong varied action verbs, and clean punctuation.
+                    </div>
+                  ) : (
+                    <div className="stack" style={{ gap: 8 }}>
+                      <div className="label" style={{ margin: 0 }}>
+                        Editorial Findings ({activePacket.editorialAudit.issues.length}) — Click "Auto-Fix Tense &amp; Style" or "Run Deep AI Editorial Polish" to resolve
+                      </div>
+                      {activePacket.editorialAudit.issues.map((iss) => (
+                        <div key={iss.id} className="editorial-finding">
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 3 }}>
+                            <span
+                              className={`badge ${
+                                iss.severity === 'high' ? 'badge-red' : iss.severity === 'medium' ? 'badge-amber' : 'badge-gray'
+                              }`}
+                            >
+                              {iss.category}
+                            </span>
+                            <strong style={{ fontSize: '0.79rem', color: 'var(--ink)' }}>{iss.location}</strong>
+                          </div>
+                          <div style={{ color: 'var(--ink-2)' }}>{iss.message}</div>
+                          <div style={{ color: 'var(--accent)', fontWeight: 600, fontSize: '0.78rem', marginTop: 2 }}>
+                            Fix: {iss.suggestion}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="diff-row">
                 <div className="diff-pane">
                   <div className="label">Original Summary</div>
@@ -1414,9 +1579,31 @@ export default function App() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                     <div>
-                      <span className={`badge ${activePacket.approved ? 'badge-green' : 'badge-amber'}`}>
-                        {activePacket.approved ? `✓ Approved by ${candidateFirstName}` : 'Approval Required'}
-                      </span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span className={`badge ${activePacket.approved ? 'badge-green' : 'badge-amber'}`}>
+                          {activePacket.approved ? `✓ Approved by ${candidateFirstName}` : 'Approval Required'}
+                        </span>
+                        {activePacket.editorialAudit && (
+                          <button
+                            type="button"
+                            className={`badge ${
+                              activePacket.editorialAudit.score >= 90 && activePacket.editorialAudit.tenseErrors === 0
+                                ? 'badge-green'
+                                : activePacket.editorialAudit.score >= 78
+                                  ? 'badge-amber'
+                                  : 'badge-red'
+                            }`}
+                            style={{ cursor: 'pointer' }}
+                            title="View full Deep Editorial Check in Step 3"
+                            onClick={() => setStep(3)}
+                          >
+                            Editorial Grade: {activePacket.editorialAudit.grade} ({activePacket.editorialAudit.score}/100)
+                            {activePacket.editorialAudit.tenseErrors > 0
+                              ? ` · ${activePacket.editorialAudit.tenseErrors} Tense Fix Needed`
+                              : ' · Tense Verified'}
+                          </button>
+                        )}
+                      </div>
                       <h2 style={{ fontSize: '1.28rem', marginTop: 6 }}>
                         {activePacket.title} — {activePacket.company}
                       </h2>
