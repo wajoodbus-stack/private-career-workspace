@@ -483,6 +483,7 @@ td { padding: 12px 14px; border-bottom: 1px solid #f7e6ec; vertical-align: top; 
     color: var(--ink-muted);
   }
   .responsive-table td input, .responsive-table td select { width: 100% !important; }
+  .responsive-table td .badge { align-self: flex-start; }
 }
 
 @media (max-width: 640px) {
