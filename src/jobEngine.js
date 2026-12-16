@@ -600,7 +600,7 @@ export function buildInterviewCheatSheet(job, packet, resume) {
 }
 
 // Optional Live Gemini AI Refinement (strictly fact-locked + post-scrubbed + x-goog-api-key header)
-export async function refinePacketWithGemini(packet, job, resume, apiKey, model = 'gemini-2.5-flash') {
+export async function refinePacketWithGemini(packet, job, resume, apiKey, model = 'gemini-3.5-flash-lite') {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('No Gemini API key configured.');
 

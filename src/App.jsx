@@ -220,9 +220,11 @@ export default function App() {
   });
   const [geminiModel, setGeminiModel] = useState(() => {
     try {
-      return sessionStorage.getItem(SS_GEMINI_MODEL) || 'gemini-2.5-flash';
+      const saved = sessionStorage.getItem(SS_GEMINI_MODEL);
+      if (saved && saved !== 'gemini-2.5-flash' && saved !== 'gemini-2.5-pro') return saved;
+      return 'gemini-3.5-flash-lite';
     } catch {
-      return 'gemini-2.5-flash';
+      return 'gemini-3.5-flash-lite';
     }
   });
 
@@ -668,8 +670,10 @@ export default function App() {
     setStep(3);
   };
 
+  const effectiveGeminiKey = (geminiApiKey || vaultBase?.defaultGeminiApiKey || '').trim();
+
   const handleGeminiRefine = async () => {
-    if (!geminiApiKey.trim()) {
+    if (!effectiveGeminiKey) {
       return notify('Add an optional Gemini API key in Settings (top right) for live AI refinement — local tailoring is already active.');
     }
     setAiBusy(true);
@@ -678,11 +682,11 @@ export default function App() {
         activePacket,
         activeJob,
         state.resume,
-        geminiApiKey,
+        effectiveGeminiKey,
         geminiModel
       );
       setState((prev) => ({ ...prev, packets: { ...prev.packets, [activeJob.id]: updated } }));
-      notify('Gemini refined your tailored summary and notes with zero banned AI words.');
+      notify('Gemini refined your tailored summary, bullets, and notes with zero banned AI words.');
     } catch (err) {
       notify(`Gemini error: ${err.message}`);
     } finally {
@@ -708,8 +712,8 @@ export default function App() {
             <span className="badge badge-green" title="AES-256-GCM encrypted local vault">
               <ShieldCheck size={12} /> Vault Encrypted
             </span>
-            <span className={`badge ${geminiApiKey.trim() ? 'badge-green' : 'badge-rose'}`}>
-              {geminiApiKey.trim() ? 'Gemini AI Connected' : 'Pre-Loaded Smart Mode'}
+            <span className={`badge ${effectiveGeminiKey ? 'badge-green' : 'badge-rose'}`}>
+              {effectiveGeminiKey ? 'Gemini AI Connected' : 'Pre-Loaded Smart Mode'}
             </span>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => setSettingsOpen(true)}>
               <SlidersHorizontal size={13} /> Settings &amp; Security
@@ -1920,13 +1924,33 @@ export default function App() {
               <div>• Strict CSP, no-referrer, no analytics, and search engine crawling disabled</div>
             </div>
 
+            {vaultBase?.defaultGeminiApiKey && !geminiApiKey.trim() && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--border-strong)',
+                  fontSize: '0.8rem',
+                  color: 'var(--accent)',
+                  fontWeight: 600,
+                }}
+              >
+                ✓ Encrypted Vault Gemini Key Active — "Refine with Gemini AI" works automatically after unlock (cleared on Lock Vault).
+              </div>
+            )}
+
             <div>
-              <label className="label" htmlFor="gemini-key-input">Optional Gemini API Key (Session-Only — Never Saved to Disk)</label>
+              <label className="label" htmlFor="gemini-key-input">
+                {vaultBase?.defaultGeminiApiKey
+                  ? 'Optional Custom Gemini API Key Override (Session-Only)'
+                  : 'Optional Gemini API Key (Session-Only — Never Saved to Disk)'}
+              </label>
               <input
                 id="gemini-key-input"
                 type="password"
                 className="input"
-                placeholder="Optional Gemini API Key (AIza...)"
+                placeholder={vaultBase?.defaultGeminiApiKey ? 'Leave blank to use your encrypted vault key' : 'Optional Gemini API Key'}
                 value={geminiApiKey}
                 onChange={(e) => setGeminiApiKey(e.target.value)}
               />
@@ -1935,8 +1959,9 @@ export default function App() {
             <div>
               <label className="label" htmlFor="gemini-model-select">Gemini Model</label>
               <select id="gemini-model-select" className="select" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Recommended · Fast)</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                <option value="gemini-flash-latest">gemini-flash-latest</option>
               </select>
             </div>
 
@@ -1955,7 +1980,7 @@ export default function App() {
                 type="button"
                 className="btn btn-outline btn-sm"
                 onClick={async () => {
-                  const k = geminiApiKey.trim();
+                  const k = effectiveGeminiKey;
                   if (!k) return setTestMsg('Leave blank to use Pre-Loaded Smart Mode.');
                   setTestMsg('Testing...');
                   try {
@@ -1971,7 +1996,7 @@ export default function App() {
                       }
                     );
                     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                    setTestMsg('Connected cleanly to Gemini via header auth!');
+                    setTestMsg(`Connected cleanly to ${geminiModel} via header auth!`);
                   } catch (err) {
                     setTestMsg(`Failed: ${err.message}`);
                   }
