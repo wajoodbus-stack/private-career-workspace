@@ -10,23 +10,32 @@ function b64ToBytes(b64) {
 
 function bytesToB64(bytes) {
   let bin = '';
-  const chunk = 0x8000;
+  const chunk = 0x4000;
   for (let i = 0; i < bytes.length; i += chunk) {
     bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(bin);
 }
 
+function getSubtle() {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Secure Web Crypto is unavailable. Please open this page over HTTPS in Safari.');
+  }
+  return subtle;
+}
+
 export async function deriveVaultKey(passcode, saltB64, iterations = 310000) {
+  const subtle = getSubtle();
   const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
+  const keyMaterial = await subtle.importKey(
     'raw',
     enc.encode(String(passcode || '')),
     { name: 'PBKDF2' },
     false,
     ['deriveKey']
   );
-  return crypto.subtle.deriveKey(
+  return subtle.deriveKey(
     {
       name: 'PBKDF2',
       salt: b64ToBytes(saltB64),
@@ -41,8 +50,9 @@ export async function deriveVaultKey(passcode, saltB64, iterations = 310000) {
 }
 
 export async function decryptVaultBundle(bundle, passcode) {
+  const subtle = getSubtle();
   const key = await deriveVaultKey(passcode, bundle.saltB64, bundle.iterations);
-  const plainBuf = await crypto.subtle.decrypt(
+  const plainBuf = await subtle.decrypt(
     { name: 'AES-GCM', iv: b64ToBytes(bundle.ivB64) },
     key,
     b64ToBytes(bundle.ciphertextB64)

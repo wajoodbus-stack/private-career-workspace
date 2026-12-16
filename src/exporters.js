@@ -228,8 +228,26 @@ export function exportResumePdf(resume, packet, layoutOverride = null) {
     doc.text(lines, mX, y);
   }
 
-  doc.save(d.pdfFileName);
+  triggerBlobDownload(doc.output('blob'), d.pdfFileName);
   return d.pdfFileName;
+}
+
+export function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      document.body.removeChild(a);
+    } catch {}
+  }, 500);
+  // Keep Blob URL alive long enough for Safari/iOS download confirmation sheet
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 // Pure-JS Uncompressed ZIP builder for Editable Word (.docx)
@@ -370,12 +388,7 @@ export function exportResumeDocx(resume, packet, layoutOverride = null) {
     { name: 'word/document.xml', content: docXml },
   ]);
 
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = d.docxFileName;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, d.docxFileName);
   return d.docxFileName;
 }
 

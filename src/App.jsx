@@ -37,6 +37,7 @@ import {
   exportResumePdf,
   exportResumeDocx,
   buildPlainAtsText,
+  triggerBlobDownload,
 } from './exporters.js';
 
 const LS_ENC_KEY = 'private_career_vault_enc_v1';
@@ -278,6 +279,19 @@ export default function App() {
     };
   }, [state, vaultKey]);
 
+  // Close any open modal or drawer on Escape key (macOS Safari & keyboard accessibility)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (settingsOpen) setSettingsOpen(false);
+      else if (applyDrawerJobId) setApplyDrawerJobId(null);
+      else if (cheatSheetJobId) setCheatSheetJobId(null);
+      else if (resumeModalJobId) setResumeModalJobId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, applyDrawerJobId, cheatSheetJobId, resumeModalJobId]);
+
   const notify = (msg) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, msg }]);
@@ -285,10 +299,33 @@ export default function App() {
   };
 
   const copyField = async (text, label) => {
+    const str = String(text ?? '');
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(str);
+        copied = true;
+      }
     } catch {}
-    notify(`${label} copied to clipboard.`);
+    if (!copied) {
+      // Reliable iOS Safari / non-async fallback
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '-9999px';
+        ta.style.fontSize = '16px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, str.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    notify(copied ? `${label} copied to clipboard.` : `Select and copy ${label} manually.`);
   };
 
   const handleUnlock = async (e) => {
@@ -326,14 +363,18 @@ export default function App() {
       setPasscode('');
       setFailedAttempts(0);
       setStep(1);
-    } catch {
-      const nextFails = failedAttempts + 1;
-      setFailedAttempts(nextFails);
-      if (nextFails >= 5) {
-        setCooldownUntil(Date.now() + 15000);
-        setUnlockError('Too many incorrect attempts. Please wait 15 seconds and try again.');
+    } catch (err) {
+      if (err?.message?.includes('Web Crypto')) {
+        setUnlockError(err.message);
       } else {
-        setUnlockError('Incorrect passcode. Decryption failed — please check spelling and capitalization.');
+        const nextFails = failedAttempts + 1;
+        setFailedAttempts(nextFails);
+        if (nextFails >= 5) {
+          setCooldownUntil(Date.now() + 15000);
+          setUnlockError('Too many incorrect attempts. Please wait 15 seconds and try again.');
+        } else {
+          setUnlockError('Incorrect passcode. Decryption failed — please check spelling and capitalization.');
+        }
       }
     } finally {
       setUnlockBusy(false);
@@ -356,12 +397,7 @@ export default function App() {
     if (!vaultKey || !state) return;
     const envelope = await encryptStateEnvelope(state, vaultKey);
     const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Career_Vault_Encrypted_Backup_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    triggerBlobDownload(blob, `Career_Vault_Encrypted_Backup_${new Date().toISOString().slice(0, 10)}.json`);
     notify('Encrypted backup downloaded (protected by your passcode).');
   };
 
@@ -696,6 +732,7 @@ export default function App() {
               <button
                 key={s.id}
                 type="button"
+                aria-current={step === s.id ? 'step' : undefined}
                 className={`step-tab ${step === s.id ? 'active' : ''}`}
                 onClick={() => setStep(s.id)}
               >
@@ -1165,9 +1202,10 @@ export default function App() {
 
             <section className="card stack">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
-                <div style={{ minWidth: 260, flex: 1 }}>
-                  <label className="label">Select Role to Tailor</label>
+                <div style={{ minWidth: 0, flex: '1 1 260px', width: '100%' }}>
+                  <label className="label" htmlFor="step3-role-select">Select Role to Tailor</label>
                   <select
+                    id="step3-role-select"
                     className="select"
                     value={activeJob.id}
                     onChange={(e) => setState((p) => ({ ...p, activeJobId: e.target.value }))}
@@ -1179,7 +1217,7 @@ export default function App() {
                     ))}
                   </select>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button type="button" className="btn btn-outline" disabled={aiBusy} onClick={handleGeminiRefine}>
                     {aiBusy ? 'Refining...' : 'Refine with Gemini AI'}
                   </button>
@@ -1327,7 +1365,7 @@ export default function App() {
               </p>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 300px) minmax(0, 1fr)', gap: 18, alignItems: 'start' }}>
+            <div className="step4-layout">
               <aside className="card stack" style={{ padding: 16 }}>
                 <h2 style={{ fontSize: '1.04rem' }}>Application Queue ({state.queuedJobIds.length})</h2>
                 {state.queuedJobIds.map((id) => {
@@ -1569,7 +1607,7 @@ export default function App() {
               </div>
 
               <div className="table-wrap">
-                <table>
+                <table className="responsive-table">
                   <thead>
                     <tr>
                       <th>Company &amp; Role</th>
@@ -1583,18 +1621,19 @@ export default function App() {
                   <tbody>
                     {(trackerFilter === 'All' ? state.tracker : state.tracker.filter((t) => t.status === trackerFilter)).map((tr) => (
                       <tr key={tr.id}>
-                        <td>
+                        <td data-label="Company & Role">
                           <strong>{tr.company}</strong>
                           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)' }}>{tr.title}</div>
                         </td>
-                        <td>
+                        <td data-label="Score">
                           <span className={`badge ${tr.score >= 80 ? 'badge-green' : 'badge-amber'}`}>{tr.score}%</span>
                         </td>
-                        <td>
+                        <td data-label="Date Applied">
                           <input
                             type="date"
+                            aria-label={`Date applied for ${tr.company}`}
                             className="input"
-                            style={{ padding: '5px 8px', width: 136, fontSize: '0.78rem' }}
+                            style={{ padding: '6px 8px', width: 140, fontSize: '0.82rem' }}
                             value={tr.dateApplied || ''}
                             onChange={(e) =>
                               setState((p) => ({
@@ -1604,10 +1643,11 @@ export default function App() {
                             }
                           />
                         </td>
-                        <td>
+                        <td data-label="Status">
                           <select
+                            aria-label={`Status for ${tr.company}`}
                             className="select"
-                            style={{ padding: '5px 8px', width: 130, fontSize: '0.78rem' }}
+                            style={{ padding: '6px 28px 6px 8px', width: 136, fontSize: '0.82rem' }}
                             value={tr.status}
                             onChange={(e) =>
                               setState((p) => ({
@@ -1623,10 +1663,11 @@ export default function App() {
                             ))}
                           </select>
                         </td>
-                        <td>
+                        <td data-label="Follow-Up Reminder">
                           <input
+                            aria-label={`Follow-up reminder for ${tr.company}`}
                             className="input"
-                            style={{ padding: '5px 8px', fontSize: '0.78rem' }}
+                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
                             value={tr.followUp || ''}
                             onChange={(e) =>
                               setState((p) => ({
@@ -1636,7 +1677,7 @@ export default function App() {
                             }
                           />
                         </td>
-                        <td>
+                        <td data-label="Actions">
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             <button type="button" className="btn btn-outline btn-sm" onClick={() => setResumeModalJobId(tr.jobId)}>
                               Resume
@@ -1659,8 +1700,14 @@ export default function App() {
       {/* FAST-FILL APPLY DRAWER */}
       {drawerJob && drawerPacket && (
         <div className="drawer-backdrop" onClick={() => setApplyDrawerJobId(null)}>
-          <div className="drawer-panel stack" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div
+            className="drawer-panel stack"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Launch and Fast-Fill Apply Drawer"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
               <div>
                 <span className="badge badge-green">PDF Auto-Downloaded</span>
                 <h2 style={{ fontSize: '1.22rem', marginTop: 6 }}>Launch &amp; Fast-Fill Apply Drawer</h2>
@@ -1668,8 +1715,8 @@ export default function App() {
                   {drawerJob.title} at <strong>{drawerJob.company}</strong>
                 </p>
               </div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setApplyDrawerJobId(null)}>
-                <X size={14} />
+              <button type="button" className="btn btn-outline btn-sm" aria-label="Close drawer" onClick={() => setApplyDrawerJobId(null)}>
+                <X size={15} />
               </button>
             </div>
             <div
@@ -1681,6 +1728,7 @@ export default function App() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                flexWrap: 'wrap',
                 gap: 10,
               }}
             >
@@ -1732,10 +1780,16 @@ export default function App() {
       {/* 1-PAGE INTERVIEW CHEAT SHEET MODAL */}
       {csData && (
         <div className="modal-backdrop" onClick={() => setCheatSheetJobId(null)}>
-          <div className="modal-box stack" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-box stack"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Interview Cheat Sheet for ${csData.company}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <h2 style={{ fontSize: '1.25rem' }}>1-Page Interview Cheat Sheet · {csData.company}</h2>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
                   <Printer size={13} /> Print / Save PDF
                 </button>
@@ -1798,12 +1852,18 @@ export default function App() {
       {/* SAVED RESUME VERSION MODAL */}
       {modalPacket && (
         <div className="modal-backdrop" onClick={() => setResumeModalJobId(null)}>
-          <div className="modal-box stack" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-box stack"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Saved Resume for ${modalPacket.company}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <h2 style={{ fontSize: '1.2rem' }}>
                 {modalPacket.company} — {modalPacket.title}
               </h2>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => exportResumePdf(state.resume, modalPacket)}>
                   PDF
                 </button>
@@ -1825,11 +1885,18 @@ export default function App() {
       {/* SETTINGS & SECURITY MODAL */}
       {settingsOpen && (
         <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div className="modal-box stack" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div
+            className="modal-box stack"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Settings, Gemini API, and Security"
+            style={{ maxWidth: 560 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <h2 style={{ fontSize: '1.25rem' }}>Settings, Gemini API &amp; Security</h2>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setSettingsOpen(false)}>
-                <X size={14} />
+              <button type="button" className="btn btn-outline btn-sm" aria-label="Close settings" onClick={() => setSettingsOpen(false)}>
+                <X size={15} />
               </button>
             </div>
 
@@ -1854,8 +1921,9 @@ export default function App() {
             </div>
 
             <div>
-              <label className="label">Optional Gemini API Key (Session-Only — Never Saved to Disk)</label>
+              <label className="label" htmlFor="gemini-key-input">Optional Gemini API Key (Session-Only — Never Saved to Disk)</label>
               <input
+                id="gemini-key-input"
                 type="password"
                 className="input"
                 placeholder="Optional Gemini API Key (AIza...)"
@@ -1865,8 +1933,8 @@ export default function App() {
             </div>
 
             <div>
-              <label className="label">Gemini Model</label>
-              <select className="select" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
+              <label className="label" htmlFor="gemini-model-select">Gemini Model</label>
+              <select id="gemini-model-select" className="select" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
                 <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
                 <option value="gemini-2.5-pro">gemini-2.5-pro</option>
               </select>
@@ -1912,7 +1980,7 @@ export default function App() {
                 Test Connection
               </button>
             </div>
-            {testMsg && <p style={{ fontSize: '0.8rem', color: 'var(--accent)' }}>{testMsg}</p>}
+            {testMsg && <p role="status" style={{ fontSize: '0.8rem', color: 'var(--accent)' }}>{testMsg}</p>}
 
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-soft btn-sm" onClick={handleExportEncryptedBackup}>
@@ -1940,7 +2008,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="toast-region">
+      <div className="toast-region" role="status" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (
           <div key={t.id} className="toast">
             {t.msg}
