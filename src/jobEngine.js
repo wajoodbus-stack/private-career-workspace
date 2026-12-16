@@ -416,7 +416,7 @@ export function buildTailoredPacket(job, resume) {
         reasons.push(`Kept faithful to your verified ${role.company || meta.primaryEmployer} record with clean, recruiter-friendly phrasing.`);
       }
 
-      const norm = normalizeBulletEditorial(tailoredText, role.dates);
+      const norm = normalizeBulletEditorial(tailoredText, role.dates, role.isCurrent);
       tailoredText = norm.text;
       if (norm.changes.length) {
         reasons.push(norm.changes.join(' '));
@@ -441,7 +441,8 @@ export function buildTailoredPacket(job, resume) {
       location: role.location,
       role: role.role,
       dates: role.dates,
-      bullets: diversifyRoleOpeners(scoredFacts, role.dates),
+      isCurrent: isCurrentRole(role.dates, role.isCurrent),
+      bullets: diversifyRoleOpeners(scoredFacts, role.dates, role.isCurrent),
     };
   });
 
@@ -626,7 +627,7 @@ export async function refinePacketWithGemini(packet, job, resume, apiKey, model 
       id: f.id,
       role: r.role,
       dates: r.dates,
-      requiredTense: isCurrentRole(r.dates) ? 'present' : 'past',
+      requiredTense: isCurrentRole(r.dates, r.isCurrent) ? 'present' : 'past',
       text: f.text,
     }))
   );
@@ -678,7 +679,7 @@ Return ONLY valid JSON:
     const updatedBullets = r.bullets.map((b) => {
       const upd = updateMap.get(b.factId);
       const rawTailored = upd?.tailored ? upd.tailored : b.tailored;
-      const norm = normalizeBulletEditorial(rawTailored, r.dates);
+      const norm = normalizeBulletEditorial(rawTailored, r.dates, r.isCurrent);
       return {
         ...b,
         tailored: norm.text,
@@ -687,7 +688,7 @@ Return ONLY valid JSON:
     });
     return {
       ...r,
-      bullets: diversifyRoleOpeners(updatedBullets, r.dates),
+      bullets: diversifyRoleOpeners(updatedBullets, r.dates, r.isCurrent),
     };
   });
 

@@ -114,8 +114,9 @@ function capitalize(word) {
   return word[0].toUpperCase() + word.slice(1);
 }
 
-// A role is current ONLY if its dates mention Present/Current/Ongoing/Now
-export function isCurrentRole(dates) {
+// A role is current if explicitly marked Current OR if its dates mention Present/Current/Ongoing/Now
+export function isCurrentRole(dates, isCurrentFlag = null) {
+  if (typeof isCurrentFlag === 'boolean') return isCurrentFlag;
   return /\b(present|current|ongoing|now)\b/i.test(String(dates || ''));
 }
 
@@ -135,10 +136,10 @@ function toTargetTenseWord(word, wantCurrent) {
   return { changed: false, next: low };
 }
 
-// Inspects opening verb (and compound "Verb1 and verb2") for tense match against role dates
-export function inspectBulletTense(text, roleDates) {
+// Inspects opening verb (and compound "Verb1 and verb2") for tense match against role status/dates
+export function inspectBulletTense(text, roleDates, isCurrentFlag = null) {
   const s = String(text || '').trim();
-  const wantCurrent = isCurrentRole(roleDates);
+  const wantCurrent = isCurrentRole(roleDates, isCurrentFlag);
   const expectedTense = wantCurrent ? 'present' : 'past';
   const m = s.match(/^([A-Za-z]+)(\s+and\s+([A-Za-z]+))?\b/);
   if (!m) return { ok: true, expectedTense, foundVerb: '', suggestedVerb: '' };
@@ -163,11 +164,20 @@ export function inspectBulletTense(text, roleDates) {
   return { ok: true, expectedTense, foundVerb: firstWord, suggestedVerb: firstWord };
 }
 
+const PAST_CLAUSE_FIXES = [
+  [/\bthat improve\b/gi, 'that improved'],
+  [/\bthat enhance\b/gi, 'that enhanced'],
+  [/\bthat reduce\b/gi, 'that reduced'],
+  [/\bthat streamline\b/gi, 'that streamlined'],
+  [/\bthat support\b/gi, 'that supported'],
+  [/\bthat enable\b/gi, 'that enabled'],
+];
+
 // Truth-locked deterministic normalizer for a single resume bullet
-export function normalizeBulletEditorial(text, roleDates) {
+export function normalizeBulletEditorial(text, roleDates, isCurrentFlag = null) {
   let out = scrubAiGiveaways(text, true);
   const changes = [];
-  const wantCurrent = isCurrentRole(roleDates);
+  const wantCurrent = isCurrentRole(roleDates, isCurrentFlag);
 
   // 1. Clean weak/passive openers
   if (WEAK_OPENER_TEST.test(out)) {
@@ -200,6 +210,16 @@ export function normalizeBulletEditorial(text, roleDates) {
     }
   }
 
+  // 2b. Fix present-tense relative clauses in completed roles (e.g. "that improve" -> "that improved")
+  if (!wantCurrent) {
+    for (const [rx, rep] of PAST_CLAUSE_FIXES) {
+      if (rx.test(out)) {
+        out = out.replace(rx, rep);
+        changes.push('Aligned relative-clause verb to past tense.');
+      }
+    }
+  }
+
   // 3. Ensure uppercase first letter and clean single trailing period
   if (out && /^[a-z]/.test(out)) {
     out = out[0].toUpperCase() + out.slice(1);
@@ -228,8 +248,8 @@ const VARIETY_SWAPS_PRESENT = {
   support: ['Enable', 'Guide'],
 };
 
-export function diversifyRoleOpeners(bullets, roleDates) {
-  const wantCurrent = isCurrentRole(roleDates);
+export function diversifyRoleOpeners(bullets, roleDates, isCurrentFlag = null) {
+  const wantCurrent = isCurrentRole(roleDates, isCurrentFlag);
   const swapMap = wantCurrent ? VARIETY_SWAPS_PRESENT : VARIETY_SWAPS_PAST;
   const counts = new Map();
 
@@ -255,7 +275,17 @@ export function diversifyRoleOpeners(bullets, roleDates) {
           reason: b.reason?.includes('Varied repeated opener') ? b.reason : `${b.reason ? b.reason + ' ' : ''}${note}`,
         };
       }
-      if (opener !== 'served') {
+      if (opener === 'serve' && /^serve\s+as\b/i.test(text)) {
+        const nextText = 'Act' + text.slice(m[1].length);
+        const note = `Varied repeated opener ("Serve" -> "Act") for sharper recruiter readability.`;
+        return {
+          ...b,
+          tailored: nextText,
+          useTailored: true,
+          reason: b.reason?.includes('Varied repeated opener') ? b.reason : `${b.reason ? b.reason + ' ' : ''}${note}`,
+        };
+      }
+      if (opener !== 'served' && opener !== 'serve') {
         const nextText = candidate + text.slice(m[1].length);
         const note = `Varied repeated opener ("${m[1]}" -> "${candidate}") so bullets stay engaging.`;
         return {
@@ -280,11 +310,11 @@ export function auditResumeEditorial(packet, resume) {
   // 1. Verb Tense Consistency (25 pts)
   let tenseErrors = 0;
   for (const role of roles) {
-    const current = isCurrentRole(role.dates);
+    const current = isCurrentRole(role.dates, role.isCurrent);
     for (const b of role.bullets || []) {
       const text = String(b.useTailored ? b.tailored : b.original || '').trim();
       activeBullets.push({ text, factId: b.factId, role: role.role, dates: role.dates });
-      const check = inspectBulletTense(text, role.dates);
+      const check = inspectBulletTense(text, role.dates, role.isCurrent);
       if (!check.ok) {
         tenseErrors += 1;
         issues.push({
@@ -514,10 +544,27 @@ export function auditResumeEditorial(packet, resume) {
   };
 }
 
+// Normalize Master Profile work history facts to match each role's Past vs Current status
+export function normalizeResumeRolesTense(resume) {
+  return {
+    ...resume,
+    experience: (resume.experience || []).map((role) => {
+      const current = isCurrentRole(role.dates, role.isCurrent);
+      return {
+        ...role,
+        isCurrent: current,
+        facts: (role.facts || []).map((f) => ({
+          ...f,
+          text: normalizeBulletEditorial(f.text, role.dates, current).text,
+        })),
+      };
+    }),
+  };
+}
+
 // 1-Click Local Truth-Locked Auto-Fixer (fixes tense, weak openers, repeated verbs, punctuation, and first-person summary pronouns)
 export function autoFixEditorialIssues(packet, resume) {
   let fixedSummary = scrubAiGiveaways(packet.tailoredSummary || resume.summary || '', false);
-  // Remove casual first-person closing phrases if present in summary
   fixedSummary = fixedSummary
     .replace(/\bSeeking opportunities where I can\b/gi, 'Focused on opportunities to')
     .replace(/\bwhere I can\b/gi, 'to')
@@ -526,10 +573,13 @@ export function autoFixEditorialIssues(packet, resume) {
     .replace(/\s{2,}/g, ' ')
     .trim();
 
+  const resumeRoleMap = new Map((resume?.experience || []).map((r) => [r.id, r]));
   const fixedRoles = (packet.tailoredRoles || []).map((role) => {
+    const srcRole = resumeRoleMap.get(role.roleId);
+    const roleIsCurrent = typeof srcRole?.isCurrent === 'boolean' ? srcRole.isCurrent : role.isCurrent;
     const normalizedBullets = (role.bullets || []).map((b) => {
       const currentText = b.useTailored ? b.tailored : b.original;
-      const { text, changes } = normalizeBulletEditorial(currentText, role.dates);
+      const { text, changes } = normalizeBulletEditorial(currentText, role.dates, roleIsCurrent);
       const nextReason = changes.length
         ? `${b.reason && !b.reason.includes(changes[0]) ? b.reason + ' ' : ''}${changes.join(' ')}`
         : b.reason;
@@ -542,7 +592,8 @@ export function autoFixEditorialIssues(packet, resume) {
     });
     return {
       ...role,
-      bullets: diversifyRoleOpeners(normalizedBullets, role.dates),
+      isCurrent: isCurrentRole(role.dates, roleIsCurrent),
+      bullets: diversifyRoleOpeners(normalizedBullets, role.dates, roleIsCurrent),
     };
   });
 
@@ -557,7 +608,7 @@ export function autoFixEditorialIssues(packet, resume) {
   };
 }
 
-// Deep AI Editorial Polish Pass using Gemini (enforces tense by role dates, tighter wording, verb variety, 0 invention)
+// Deep AI Editorial Polish Pass using Gemini (enforces tense by role status/dates, tighter wording, verb variety, 0 invention)
 export async function runGeminiEditorialPolish(packet, job, resume, apiKey, model = 'gemini-3.5-flash-lite') {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('No Gemini API key configured.');
@@ -566,7 +617,7 @@ export async function runGeminiEditorialPolish(packet, job, resume, apiKey, mode
   const roleContext = (packet.tailoredRoles || []).map((r) => ({
     role: r.role,
     dates: r.dates,
-    requiredTense: isCurrentRole(r.dates) ? 'PRESENT TENSE (current job)' : 'PAST TENSE (completed job)',
+    requiredTense: isCurrentRole(r.dates, r.isCurrent) ? 'PRESENT TENSE (current job)' : 'PAST TENSE (completed job)',
     bullets: (r.bullets || []).map((b) => ({
       factId: b.factId,
       verifiedOriginal: b.original,
@@ -626,8 +677,7 @@ Return ONLY valid JSON:
     const updatedBullets = (role.bullets || []).map((b) => {
       const ed = editMap.get(b.factId);
       const rawText = ed?.polished || (b.useTailored ? b.tailored : b.original);
-      // Always post-validate verb tense, punctuation, and zero-AI-trace deterministically
-      const norm = normalizeBulletEditorial(rawText, role.dates);
+      const norm = normalizeBulletEditorial(rawText, role.dates, role.isCurrent);
       const note = ed?.editNote ? scrubAiGiveaways(ed.editNote, false) : b.reason;
       return {
         ...b,
@@ -638,7 +688,7 @@ Return ONLY valid JSON:
     });
     return {
       ...role,
-      bullets: diversifyRoleOpeners(updatedBullets, role.dates),
+      bullets: diversifyRoleOpeners(updatedBullets, role.dates, role.isCurrent),
     };
   });
 

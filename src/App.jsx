@@ -43,9 +43,12 @@ import {
   auditResumeEditorial,
   autoFixEditorialIssues,
   runGeminiEditorialPolish,
+  isCurrentRole,
+  normalizeResumeRolesTense,
 } from './editorialEngine.js';
 
 const LS_ENC_KEY = 'private_career_vault_enc_v1';
+const EDITORIAL_STATE_VERSION = 2;
 const SS_GEMINI_KEY = 'private_career_gemini_key_session_v1';
 const SS_GEMINI_MODEL = 'private_career_gemini_model_session_v1';
 const TRACKER_STATUSES = ['Queued', 'Approved', 'Applied', 'Interviewing', 'Offer', 'Archived'];
@@ -74,7 +77,7 @@ function recomputeAudit(packet, resume) {
 }
 
 function createInitialState(vaultPayload) {
-  const resume = JSON.parse(JSON.stringify(vaultPayload.resume));
+  const resume = normalizeResumeRolesTense(JSON.parse(JSON.stringify(vaultPayload.resume)));
   const jobs = (vaultPayload.seedJobs || [])
     .map((j) => scoreJobAgainstResume(j, resume))
     .sort((a, b) => b.score - a.score);
@@ -98,6 +101,7 @@ function createInitialState(vaultPayload) {
     };
   });
   return {
+    editorialVersion: EDITORIAL_STATE_VERSION,
     resume,
     jobs,
     queuedJobIds: topIds,
@@ -362,7 +366,23 @@ export default function App() {
         if (rawEnc) {
           const parsedEnv = JSON.parse(rawEnc);
           const decryptedState = await decryptStateEnvelope(parsedEnv, key);
-          if (decryptedState?.resume?.contact?.fullName) hydrated = decryptedState;
+          if (decryptedState?.resume?.contact?.fullName) {
+            if ((decryptedState.editorialVersion || 0) < EDITORIAL_STATE_VERSION) {
+              const migratedResume = normalizeResumeRolesTense(decryptedState.resume);
+              const migratedPackets = {};
+              for (const [jid, pkt] of Object.entries(decryptedState.packets || {})) {
+                migratedPackets[jid] = recomputeAudit(autoFixEditorialIssues(pkt, migratedResume), migratedResume);
+              }
+              hydrated = {
+                ...decryptedState,
+                editorialVersion: EDITORIAL_STATE_VERSION,
+                resume: migratedResume,
+                packets: migratedPackets,
+              };
+            } else {
+              hydrated = decryptedState;
+            }
+          }
         }
       } catch {}
 
@@ -995,11 +1015,43 @@ export default function App() {
                     key={role.id}
                     style={{ padding: '16px 18px', borderRadius: 14, border: '1px solid var(--border)', background: 'var(--surface-tint)' }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                       <div>
                         <strong>{role.role}</strong> · <span style={{ color: 'var(--ink-2)' }}>{role.company}</span>
                       </div>
-                      <span className="badge badge-rose">{role.dates}</span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className={`badge ${isCurrentRole(role.dates, role.isCurrent) ? 'badge-green' : 'badge-gray'}`}
+                          style={{ cursor: 'pointer' }}
+                          title="Click to switch between Past Role (past-tense verbs) and Current Position (present-tense verbs)"
+                          onClick={() => {
+                            const nextIsCurrent = !isCurrentRole(role.dates, role.isCurrent);
+                            setState((prev) => {
+                              const flaggedResume = {
+                                ...prev.resume,
+                                experience: prev.resume.experience.map((r, idx) =>
+                                  idx === ri ? { ...r, isCurrent: nextIsCurrent } : r
+                                ),
+                              };
+                              const syncedResume = normalizeResumeRolesTense(flaggedResume);
+                              const syncedPackets = {};
+                              for (const [jid, pkt] of Object.entries(prev.packets || {})) {
+                                syncedPackets[jid] = recomputeAudit(autoFixEditorialIssues(pkt, syncedResume), syncedResume);
+                              }
+                              return { ...prev, resume: syncedResume, packets: syncedPackets };
+                            });
+                            notify(
+                              nextIsCurrent
+                                ? `Switched "${role.role}" to Current Position (present tense).`
+                                : `Switched "${role.role}" to Past Role (past tense).`
+                            );
+                          }}
+                        >
+                          {isCurrentRole(role.dates, role.isCurrent) ? 'Current Position · Present Tense' : 'Past Role · Past Tense'}
+                        </button>
+                        <span className="badge badge-rose">{role.dates}</span>
+                      </div>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {role.facts.map((f, fi) => (
