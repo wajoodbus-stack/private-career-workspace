@@ -1,0 +1,9 @@
+node_modules/
+dist/
+private/
+scripts/encrypt-vault.mjs
+.env
+.env.*
+*.docx
+*.pdf
+.DS_Store
